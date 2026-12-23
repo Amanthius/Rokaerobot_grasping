@@ -1,11 +1,6 @@
 import os
-import sys
 import numpy as np
 import open3d as o3d
-import argparse
-import importlib
-import scipy.io as scio
-from PIL import Image
 import torch
 from .grasp import GraspGroup
 
@@ -15,7 +10,16 @@ from .models.collision_detector import ModelFreeCollisionDetector
 ROOT_DIR = os.path.dirname(os.path.abspath(__file__))
 
 class GraspBaseline:
-    def __init__(self, checkpoint_path=os.path.join(ROOT_DIR, 'checkpoints/checkpoint-rs.tar'), num_point=20000, num_view=300, collision_thresh=0.01, voxel_size=0.01, device='cuda:0'):
+    def __init__(self, checkpoint_path=os.path.join(ROOT_DIR, 'checkpoints/checkpoint-rs.tar'), num_point=20000, num_view=300, collision_thresh=0.01, voxel_size=0.01, device=None):
+        if not os.path.exists(checkpoint_path):
+            raise FileNotFoundError(f"未找到 GraspNet 权重文件: {checkpoint_path}")
+
+        if device is None:
+            device = 'cuda:0' if torch.cuda.is_available() else 'cpu'
+        elif str(device).startswith('cuda') and not torch.cuda.is_available():
+            print(f"[警告] CUDA 不可用，GraspBaseline 将从 {device} 自动回退至 cpu")
+            device = 'cpu'
+
         self.checkpoint_path = checkpoint_path
         self.num_point = num_point
         self.num_view = num_view
@@ -27,10 +31,15 @@ class GraspBaseline:
             cylinder_radius=0.05, hmin=-0.02, hmax_list=[0.01,0.02,0.03,0.04], is_training=False)
         self.net.to(device)
 
-        checkpoint = torch.load(checkpoint_path)
+        try:
+            checkpoint = torch.load(checkpoint_path, map_location=device, weights_only=True)
+        except TypeError:
+            print("[安全警告] 当前 PyTorch 版本不支持 weights_only=True，请确保权重文件来源可信")
+            checkpoint = torch.load(checkpoint_path, map_location=device)
+
         self.net.load_state_dict(checkpoint['model_state_dict'])
         start_epoch = checkpoint['epoch']
-        print("-> loaded checkpoint %s (epoch: %d)"%(checkpoint_path, start_epoch))
+        print("-> loaded checkpoint %s (epoch: %d, device: %s)" % (checkpoint_path, start_epoch, device))
         self.net.eval()
 
     
@@ -38,6 +47,8 @@ class GraspBaseline:
         points = np.asarray(cloud.points)
         print('process points:', points.shape)
         N_points = points.shape[0]
+        if N_points == 0:
+            raise ValueError("输入点云为空，无法预测抓取位姿")
         # sample points
         if N_points >= self.num_point:
             idxs = np.random.choice(N_points, self.num_point, replace=False)
@@ -65,6 +76,8 @@ class GraspBaseline:
         return gg
     
     def collision_detection(self, gg, cloud):
+        if len(gg) == 0 or len(cloud) == 0:
+            return gg
         mfcdetector = ModelFreeCollisionDetector(cloud, voxel_size=self.voxel_size)
         collision_mask = mfcdetector.detect(gg, approach_dist=0.05, collision_thresh=self.collision_thresh)
         gg = gg[~collision_mask]
@@ -80,12 +93,26 @@ class GraspBaseline:
         grippers = gg.to_open3d_geometry_list()
         o3d.visualization.draw_geometries([cloud, *grippers, mesh_frame])
 
-    def run(self, cloud, vis=True):
+    def run(self, cloud, vis=True, collision_cloud=None):
+        points = np.asarray(cloud.points)
+        if points.shape[0] == 0:
+            print("[警告] 输入点云为空，跳过 GraspNet 推理")
+            return GraspGroup()
+
         gg = self.get_grasps(cloud)
-        if self.collision_thresh > 0:
-            gg = self.collision_detection(gg, np.asarray(cloud.points))
+        if self.collision_thresh > 0 and len(gg) > 0:
+            if collision_cloud is not None:
+                coll_points = (
+                    np.asarray(collision_cloud.points)
+                    if hasattr(collision_cloud, 'points')
+                    else np.asarray(collision_cloud)
+                )
+            else:
+                coll_points = points
+            gg = self.collision_detection(gg, coll_points)
         
-        if vis:
-            self.vis_grasps(gg, cloud)
+        if vis and len(gg) > 0:
+            vis_cloud = collision_cloud if collision_cloud is not None else cloud
+            self.vis_grasps(gg, vis_cloud)
 
         return gg

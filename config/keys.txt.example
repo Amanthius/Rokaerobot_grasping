@@ -1,0 +1,4 @@
+# 推荐在 WSL/Ubuntu 终端中优先使用环境变量配置密钥：
+#   export DEEPSEEK_API_KEY="sk-your-deepseek-api-key-here"
+# 如需使用文件方式，请将本文件复制为 config/keys.txt 并替换为你的真实密钥（仅保留密钥本身一行）。
+sk-your-deepseek-api-key-here

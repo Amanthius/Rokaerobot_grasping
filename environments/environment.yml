@@ -42,7 +42,7 @@ dependencies:
       - asttokens==3.0.1
       - attrs==25.4.0
       - blinker==1.9.0
-      - certifi==2022.12.7
+      - certifi==2024.12.14
       - charset-normalizer==2.1.1
       - click==8.3.1
       - comm==0.2.3
@@ -78,7 +78,8 @@ dependencies:
       - jupyter-core==5.9.1
       - jupyterlab-widgets==3.0.16
       - kiwisolver==1.4.9
-      - knn-pytorch==0.1
+      # 本地 CUDA 算子需进入 libs/knn 执行 python setup.py install
+      # - knn-pytorch==0.1
       - markupsafe==2.1.5
       - matplotlib==3.10.8
       - matplotlib-inline==0.2.1
@@ -98,7 +99,8 @@ dependencies:
       - pillow==12.0.0
       - platformdirs==4.5.1
       - plotly==6.5.1
-      - pointnet2==0.0.0
+      # 本地 CUDA 算子需进入 libs/pointnet2 执行 python setup.py install
+      # - pointnet2==0.0.0
       - prompt-toolkit==3.0.52
       - psutil==7.2.1
       - ptyprocess==0.7.0
@@ -116,7 +118,8 @@ dependencies:
       - pytz==2025.2
       - pyyaml==6.0.3
       - referencing==0.37.0
-      - requests==2.28.1
+      - pyrealsense2>=2.54.1
+      - requests==2.32.3
       - retrying==1.4.2
       - rpds-py==0.30.0
       - scikit-learn==1.7.2
@@ -139,9 +142,8 @@ dependencies:
       - tzdata==2025.3
       - ultralytics==8.2.32
       - ultralytics-thop==2.0.18
-      - urllib3==1.26.13
+      - urllib3==2.2.3
       - wcwidth==0.2.14
       - werkzeug==3.1.5
       - widgetsnbextension==4.0.15
       - zipp==3.23.0
-prefix: /home/martin/miniconda3/envs/Rokae

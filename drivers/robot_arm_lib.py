@@ -8,13 +8,18 @@ import sys
 import signal
 import math
 import copy
+import platform
+import numpy as np
 import pymodbus
 from pymodbus.client import ModbusSerialClient
 
-# SDK 导入
+# SDK 导入（跨平台自适应）
 try:
-    import setup_path 
-    from Release.linux import xCoreSDK_python
+    import setup_path
+    if platform.system() == 'Windows':
+        from Release.windows import xCoreSDK_python
+    else:
+        from Release.linux import xCoreSDK_python
 except ImportError:
     xCoreSDK_python = None
 
@@ -85,8 +90,10 @@ class PGIA140:
     def set_motion(self, position, force=50, speed=50):
         if not self.is_connected: return False
         position = max(0, min(1000, int(position)))
+        force = max(20, min(100, int(force)))
+        speed = max(1, min(100, int(speed)))
         try:
-            print(f"[夹爪] 动作 -> 位置:{position}, 力量:{force}%")
+            print(f"[夹爪] 动作 -> 位置:{position}, 力量:{force}%, 速度:{speed}%")
             self._retry_api_call(self.client.write_registers, 0x0101, [force, speed, position])
             self.strategy_fixed = True
             return True
@@ -102,65 +109,120 @@ class PGIA140:
 
 class RobotController:
     """ROKAE 机械臂控制类"""
-    def __init__(self, ip):
+    def __init__(self, ip, register_sigint=False):
         self.ec = {}
         self.is_running = True
         if xCoreSDK_python is None:
             raise ImportError("无法导入 xCoreSDK，请检查环境路径。")
         self.robot = xCoreSDK_python.xMateRobot(ip)
-        signal.signal(signal.SIGINT, self._emergency_stop)
+        if register_sigint:
+            signal.signal(signal.SIGINT, self._emergency_stop)
 
-    def connect(self):
+    def connect(self, reset_toolset=True):
         print(f"[机械臂] 正在连接...")
         self.robot.connectToRobot(self.ec)
         if self.ec.get('code', 0) != 0:
-            print(f"!!! 连接失败: {self.ec}")
-            sys.exit(1)
+            raise RuntimeError(f"ROKAE 机械臂连接失败: {self.ec}")
         self.robot.setOperateMode(xCoreSDK_python.OperateMode.automatic, self.ec)
         self.robot.setPowerState(True, self.ec)
         self.robot.setMotionControlMode(xCoreSDK_python.MotionControlMode.NrtCommandMode, self.ec)
+
+        # 检查并重置控制器内残留的 Toolset/Wobj，避免与代码侧 TCP_Z_OFFSET 叠加造成双重偏移
+        if reset_toolset and hasattr(self.robot, 'toolset'):
+            try:
+                cur_toolset = self.robot.toolset(self.ec)
+                end_trans = list(getattr(cur_toolset.end, 'trans', [0, 0, 0]))
+                ref_trans = list(getattr(cur_toolset.ref, 'trans', [0, 0, 0]))
+                if any(abs(v) > 1e-6 for v in end_trans + ref_trans):
+                    print(f"[机械臂] 检测到控制器存在非零 Toolset (end={end_trans}, ref={ref_trans})，正在重置为法兰/基座零偏...")
+                self.robot.setToolset(xCoreSDK_python.Toolset(), self.ec)
+            except Exception as e:
+                print(f"[机械臂] 查询/重置 Toolset 时提示: {e}")
+
         print("[机械臂] 已就绪")
 
     def disconnect(self):
         print("[机械臂] 断开连接")
         self.robot.disconnectFromRobot(self.ec)
 
-    def _emergency_stop(self, sig, frame):
-        print("\n!!! 紧急停止 !!!")
+    def emergency_stop(self):
+        """向控制器下发急停指令并置位停止标志，供主程序安全中断时调用"""
+        print("\n!!! 触发机械臂紧急停止 !!!")
         try:
             self.robot.stop(self.ec)
-        except: pass
+        except Exception as e:
+            print(f"[机械臂] 停止指令异常: {e}")
         self.is_running = False
+
+    def _emergency_stop(self, sig, frame):
+        self.emergency_stop()
         sys.exit(0)
 
     def _wait_for_idle(self):
         while self.is_running:
             state = self.robot.operationState(self.ec)
-            if state == xCoreSDK_python.OperationState.idle:
-                break
             if self.ec.get('code', 0) != 0:
                 print(f"!!! 运动报错: {self.ec}")
                 self.is_running = False
-                break
+                return False
+            if state == xCoreSDK_python.OperationState.idle:
+                return True
             time.sleep(0.05)
+        return False
 
-    def get_current_pose(self):
-        p = self.robot.cartPosture(xCoreSDK_python.CoordinateType.endInRef, self.ec)
+    def get_current_pose(self, coord_type=None):
+        """获取机械臂当前笛卡尔位姿 [x, y, z, rx, ry, rz] (米/弧度)，默认 flangeInBase"""
+        if coord_type is None:
+            coord_type = xCoreSDK_python.CoordinateType.flangeInBase
+        p = self.robot.cartPosture(coord_type, self.ec)
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! 获取位姿失败: {self.ec}")
         return list(p.trans) + list(p.rpy)
-    
+
+    def get_current_matrix(self, coord_type=None) -> np.ndarray:
+        """直接读取 ROKAE SDK 原生 4x4 齐次变换矩阵，规避欧拉角顺规与万向节锁歧义"""
+        if coord_type is None:
+            coord_type = xCoreSDK_python.CoordinateType.flangeInBase
+        p = self.robot.cartPosture(coord_type, self.ec)
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! 获取位姿矩阵失败: {self.ec}")
+        return np.array(p.pos, dtype=np.float64).reshape(4, 4)
+
     def move_j(self, joint_list, speed=20):
-        if not self.is_running: return
+        if not self.is_running: return False
         cmd = xCoreSDK_python.MoveAbsJCommand(xCoreSDK_python.JointPosition(joint_list), speed, 50)
         self.robot.moveAppend([cmd], xCoreSDK_python.PyString(), self.ec)
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! move_j 添加指令失败: {self.ec}")
+            return False
         self.robot.moveStart(self.ec)
-        self._wait_for_idle()
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! move_j 启动失败: {self.ec}")
+            return False
+        return self._wait_for_idle()
 
-    def move_l(self, pose_list, speed=50):
-        if not self.is_running: return
-        cmd = xCoreSDK_python.MoveLCommand(xCoreSDK_python.CartesianPosition(pose_list), speed, 50)
+    def move_l(self, pose_or_matrix, speed=50):
+        """直线运动：支持 6 元素 [x, y, z, rx, ry, rz] 或 4x4 齐次变换矩阵"""
+        if not self.is_running: return False
+        arr = np.asarray(pose_or_matrix, dtype=np.float64)
+        if arr.shape == (4, 4):
+            cart_pos = xCoreSDK_python.CartesianPosition(arr.reshape(16).tolist())
+        else:
+            cart_pos = xCoreSDK_python.CartesianPosition(arr.tolist())
+        cmd = xCoreSDK_python.MoveLCommand(cart_pos, speed, 50)
         self.robot.moveAppend([cmd], xCoreSDK_python.PyString(), self.ec)
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! move_l 添加指令失败: {self.ec}")
+            return False
         self.robot.moveStart(self.ec)
-        self._wait_for_idle()
+        if self.ec.get('code', 0) != 0:
+            print(f"!!! move_l 启动失败: {self.ec}")
+            return False
+        return self._wait_for_idle()
+
+    def move_l_matrix(self, matrix, speed=50):
+        """显式以 4x4 齐次变换矩阵执行直线运动"""
+        return self.move_l(np.asarray(matrix, dtype=np.float64).reshape(4, 4), speed=speed)
 
     def move_l_relative(self, dx=0, dy=0, dz=0, speed=30):
         current_pose = self.get_current_pose()
@@ -168,4 +230,4 @@ class RobotController:
         target_pose[0] += dx
         target_pose[1] += dy
         target_pose[2] += dz
-        self.move_l(target_pose, speed)
+        return self.move_l(target_pose, speed)

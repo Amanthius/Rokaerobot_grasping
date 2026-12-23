@@ -1,0 +1,33 @@
+# Python 缓存与编译产物
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+libs/*/build/
+libs/*/*.egg-info/
+
+# 敏感配置与环境变量（切勿提交真实 API Key）
+config/keys.txt
+.env
+.env.*
+
+# 运行日志、手眼标定临时采集图与实验数据
+logs/*.log
+logs/*.jpg
+logs/*.png
+calibration_data/
+dataset/
+user_map.json
+
+# 编辑器与操作系统文件
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# 本地 AI 协作规则与专项技能（仅本地生效，不随仓库公开提交）
+AGENTS.md
+.agents/

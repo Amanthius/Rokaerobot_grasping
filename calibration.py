@@ -4,12 +4,18 @@ ROKAE 机械臂 + Realsense D435 眼在手 (Eye-in-Hand) 标定程序
 优化整理版
 """
 
-import cv2
 import numpy as np
 import time
 import math
 import os
 import sys
+
+from tools.diagnostic_probes import compute_board_touch_test_pose
+
+try:
+    import cv2
+except ImportError:
+    cv2 = None
 
 # --- 模拟驱动 (如果没有实际硬件库，这段代码允许脚本运行演示逻辑) ---
 # 在实际部署时，请确保 PYTHONPATH 能找到真实的 drivers
@@ -24,7 +30,9 @@ except ImportError:
         def connect(self): print(f"Mock Robot connected to {self.ip}")
         def disconnect(self): print("Mock Robot disconnected")
         def get_current_pose(self): return [0.3, 0, 0.4, 0, 0, 0] # 模拟 x,y,z,rx,ry,rz (rad)
-        def move_l(self, pose, speed): print(f"Mock Move to {pose[:3]}...")
+        def move_l(self, pose, speed):
+            print(f"Mock Move to {pose[:3]}...")
+            return True
 
     class RealsenseCamera:
         def start(self): return True
@@ -40,7 +48,7 @@ except ImportError:
             return img, img, None, None
 
 # ================= 配置区 =================
-ROBOT_IP = "192.168.0.160"
+ROBOT_IP = os.getenv("ROBOT_IP", "192.168.0.160")
 
 # 标定板参数
 BOARD_SIZE = (9, 6)     # 内角点数量 (行, 列)
@@ -54,7 +62,55 @@ OFFSET_ROT = 15.0       # 旋转偏移量 (度)
 
 DATA_DIR = "calibration_data"
 RESULT_FILE = os.path.join("config", "hand_eye_result.txt")
+TCP_Z_OFFSET = float(os.getenv("TCP_Z_OFFSET", "0.20"))
+VERIFY_HOVER_HEIGHT = 0.05  # 指哪打哪验证时指尖距棋盘格原点的安全悬停高度 (5.0 cm)
 # ==========================================
+
+def _extract_color_image(frames):
+    """
+    从 RealsenseCamera.get_frames() 的返回值中提取彩色 BGR 图像。
+    RealsenseCamera.get_frames() 返回 (depth_frame, color_frame, depth_image, color_image)。
+    同时兼容 Mock 类返回的 (img, img, None, None)。
+    """
+    if not frames or len(frames) < 2:
+        return None
+    f1, f2 = frames[0], frames[1]
+    color_img = frames[3] if len(frames) >= 4 else None
+    if color_img is not None:
+        img = np.asanyarray(color_img)
+        if img.size > 0:
+            return img
+    # 兼容返回 (color_frame, ...) 或 Mock (img, img, None, None) 的情况
+    c_raw = np.asanyarray(f2.get_data()) if hasattr(f2, 'get_data') else f2
+    if isinstance(c_raw, np.ndarray) and c_raw.size > 0 and c_raw.dtype == np.uint8:
+        return c_raw
+    f1_raw = np.asanyarray(f1.get_data()) if hasattr(f1, 'get_data') else f1
+    if isinstance(f1_raw, np.ndarray) and f1_raw.size > 0 and f1_raw.dtype == np.uint8:
+        return f1_raw
+    return None
+
+def evaluate_hand_eye_consistency(R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list, R_c2g, t_c2g):
+    """
+    Eye-in-Hand 标定一致性校验：
+    在标定过程中标定板固定于桌面，各采样点经手眼矩阵推算出的标定板原点在基座坐标系下的位置应高度重合。
+    返回: (mean_pos (3,), std_norm_mm (float), max_err_mm (float))
+    """
+    R_c2g = np.asarray(R_c2g, dtype=np.float64).reshape(3, 3)
+    t_c2g = np.asarray(t_c2g, dtype=np.float64).reshape(3, 1)
+    board_origins_base = []
+    for R_g2b, t_g2b, R_t2c, t_t2c in zip(R_g2b_list, t_g2b_list, R_t2c_list, t_t2c_list):
+        R_g2b = np.asarray(R_g2b, dtype=np.float64).reshape(3, 3)
+        t_g2b = np.asarray(t_g2b, dtype=np.float64).reshape(3, 1)
+        t_t2c = np.asarray(t_t2c, dtype=np.float64).reshape(3, 1)
+        p_flange = R_c2g @ t_t2c + t_c2g
+        p_base = R_g2b @ p_flange + t_g2b
+        board_origins_base.append(p_base.ravel())
+    pts = np.asarray(board_origins_base, dtype=np.float64)
+    mean_pos = pts.mean(axis=0)
+    dists_mm = np.linalg.norm(pts - mean_pos, axis=1) * 1000.0
+    std_norm_mm = float(np.sqrt(np.mean(dists_mm ** 2)))
+    max_err_mm = float(np.max(dists_mm))
+    return mean_pos, std_norm_mm, max_err_mm
 
 class HandEyeCalibration:
     def __init__(self):
@@ -156,14 +212,8 @@ class HandEyeCalibration:
         """
         处理单帧：查找角点 -> PnP 解算 -> 记录数据
         """
-        f1, f2, _, _ = self.cam.get_frames()
-        
-        # 兼容性处理：Realsense SDK 返回的可能是对象或 numpy 数组
-        if hasattr(f1, 'get_data'): f1 = np.asanyarray(f1.get_data())
-        if hasattr(f2, 'get_data'): f2 = np.asanyarray(f2.get_data())
-        
-        # 优先使用 RGB (f1)，如果 f1 为空则尝试 f2
-        img = f1 if (isinstance(f1, np.ndarray) and f1.size > 0) else f2
+        frames = self.cam.get_frames()
+        img = _extract_color_image(frames)
         if img is None: return False
 
         # 确保是 BGR 格式
@@ -190,12 +240,15 @@ class HandEyeCalibration:
                 )
                 
                 if success:
-                    # 获取当前机械臂位姿 (End 相对于 Base)
-                    # 假设返回的是 [x, y, z, rx, ry, rz(rad)]
-                    robot_pose = self.bot.get_current_pose()
-                    
-                    R_g2b = self.euler_to_matrix(robot_pose[3], robot_pose[4], robot_pose[5])
-                    t_g2b = np.array(robot_pose[:3]).reshape(3, 1)
+                    # 获取当前机械臂位姿 (Flange 相对于 Base)
+                    if hasattr(self.bot, 'get_current_matrix'):
+                        T_g2b = self.bot.get_current_matrix()
+                        R_g2b = T_g2b[:3, :3]
+                        t_g2b = T_g2b[:3, 3:4]
+                    else:
+                        robot_pose = self.bot.get_current_pose()
+                        R_g2b = self.euler_to_matrix(robot_pose[3], robot_pose[4], robot_pose[5])
+                        t_g2b = np.array(robot_pose[:3], dtype=np.float64).reshape(3, 1)
                     
                     R_t2c, _ = cv2.Rodrigues(rvec)
                     
@@ -210,6 +263,92 @@ class HandEyeCalibration:
                     return True
         return ret
 
+    def verify_touch_test(self):
+        """
+        第 3 级探针：标定结果“指哪打哪”悬停验证。
+        将闭合的夹爪指尖低速悬停至棋盘格原点正上方 5.0cm，供人工直尺核对标定精度与 TCP_Z_OFFSET。
+        """
+        if not os.path.exists(RESULT_FILE):
+            print(f">>> [验证提示] 未找到标定结果文件 ({RESULT_FILE})，请先按 'c' 计算并保存标定矩阵！")
+            return False
+
+        try:
+            T_flange_cam = np.loadtxt(RESULT_FILE, dtype=np.float64)
+        except Exception as e:
+            print(f"!!! [验证失败] 读取标定矩阵异常: {e}")
+            return False
+
+        for _ in range(3):
+            self.cam.get_frames()
+        frames = self.cam.get_frames()
+        img = _extract_color_image(frames)
+        if img is None:
+            print(">>> [验证提示] 无法获取彩色帧")
+            return False
+
+        if len(img.shape) == 2:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+        elif img.shape[2] == 1:
+            img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
+
+        gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+        ret, corners = cv2.findChessboardCorners(gray, BOARD_SIZE, None)
+        if not ret:
+            print(">>> [验证提示] 当前画面未检测到完整棋盘格，请调整相机视角后重试")
+            return False
+
+        corners_sub = cv2.cornerSubPix(
+            gray, corners, (11, 11), (-1, -1),
+            (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001),
+        )
+        success, _rvec, tvec = cv2.solvePnP(
+            self.objp, corners_sub, self.cam_matrix, self.dist_coeffs, flags=cv2.SOLVEPNP_IPPE
+        )
+        if not success:
+            print(">>> [验证提示] PnP 位姿解算失败")
+            return False
+
+        if hasattr(self.bot, "get_current_matrix"):
+            T_base_flange = self.bot.get_current_matrix()
+        else:
+            pose = self.bot.get_current_pose()
+            T_base_flange = np.eye(4, dtype=np.float64)
+            T_base_flange[:3, :3] = self.euler_to_matrix(pose[3], pose[4], pose[5])
+            T_base_flange[:3, 3] = np.asarray(pose[:3], dtype=np.float64)
+
+        res = compute_board_touch_test_pose(
+            T_base_flange,
+            T_flange_cam,
+            tvec,
+            tcp_z_offset=TCP_Z_OFFSET,
+            hover_height=VERIFY_HOVER_HEIGHT,
+        )
+        print("\n" + "=" * 52)
+        print("  指哪打哪验证面板 (Eye-in-Hand Touch Test)")
+        print("=" * 52)
+        print(f"  棋盘格原点基座坐标 (m): {np.round(res['board_origin_base'], 4)}")
+        print(f"  TCP 目标悬停坐标 (正上方 {VERIFY_HOVER_HEIGHT*100:.1f}cm): {np.round(res['T_tcp_hover'][:3, 3], 4)}")
+        print(f"  安全围栏检查: {'PASS' if res['is_safe'] else '拦截 - ' + res['safety_reason']}")
+        print("=" * 52)
+
+        if not res["is_safe"]:
+            return False
+
+        ans = input(
+            f"[指哪打哪验证] 请确保夹爪已闭合为指针状态，是否以极低速 (speed=10) "
+            f"悬停至棋盘格左上角第1个内角点正上方 {VERIFY_HOVER_HEIGHT*100:.1f}cm? (y/N) > "
+        ).strip().lower()
+        if ans not in ("y", "yes"):
+            print(">>> 已取消真机悬停移动")
+            return False
+
+        ok = self.bot.move_l(res["T_flange_hover"], speed=10)
+        if ok is not False:
+            print(">>> [实测指引] 请用直尺对比夹爪指尖与左上角第1个内角点：水平是否对齐？垂直间距是否为 5.0cm？")
+            return True
+        print("!!! 悬停移动失败")
+        return False
+
     def run_calibration_process(self):
         print("\n" + "="*60 + "\n ROKAE 手眼标定向导 (可视化验证版)\n" + "-"*60)
         print(" [重要] 坐标轴含义：")
@@ -220,20 +359,15 @@ class HandEyeCalibration:
         print(" 按 'a' -> 自动采集多组数据 (Auto)")
         print(" 按 's' -> 手动采集当前帧 (Single)")
         print(" 按 'c' -> 计算结果 (Calculate)")
+        print(" 按 'v' -> 指哪打哪验证: 悬停至棋盘格原点正上方 5cm (Verify)")
         print(" 按 'q' -> 退出 (Quit)")
 
         while True:
-            f1, f2, _, _ = self.cam.get_frames()
-            # 模拟环境下的空数据处理
-            if f1 is None and f2 is None:
+            frames = self.cam.get_frames()
+            img = _extract_color_image(frames)
+            if img is None:
                 time.sleep(0.1)
                 continue
-
-            if hasattr(f1, 'get_data'): f1 = np.asanyarray(f1.get_data())
-            
-            # 这里简化处理，实际请保留原有的流判断逻辑
-            img = f1
-            if img is None: continue
 
             if len(img.shape) == 2: display_img = cv2.cvtColor(img, cv2.COLOR_GRAY2BGR)
             else: display_img = img.copy()
@@ -279,11 +413,15 @@ class HandEyeCalibration:
                     cv2.destroyAllWindows()
                     self.run_auto_sequence()
             elif key == ord('s'):
-                if self.process_frame(auto_mode=True): 
+                for _ in range(3):
+                    self.cam.get_frames()
+                if self.process_frame(auto_mode=True):
                     print(f">>> 手动采集成功: {len(self.R_gripper2base)}")
             elif key == ord('c'):
                 self.calculate_result()
                 break
+            elif key == ord('v'):
+                self.verify_touch_test()
             elif key == ord('q'):
                 break
 
@@ -318,6 +456,17 @@ class HandEyeCalibration:
             # 计算平移距离（方便人眼验证）
             dist = np.linalg.norm(t_c2g)
             print(f"\n[验证] 相机光心距离法兰中心约: {dist*1000:.2f} mm")
+
+            # 一致性残差校验：反推标定板原点在基座系下的重合度
+            mean_pos, std_norm_mm, max_err_mm = evaluate_hand_eye_consistency(
+                self.R_gripper2base, self.t_gripper2base,
+                self.R_target2cam, self.t_target2cam,
+                R_c2g, t_c2g
+            )
+            print(f"[验证] 标定板基座坐标均值: {np.round(mean_pos, 4)} m")
+            print(f"[验证] 重投影一致性 RMS 误差: {std_norm_mm:.2f} mm | 最大偏差: {max_err_mm:.2f} mm")
+            if std_norm_mm > 10.0:
+                print("!!! [高危警告] 标定一致性误差 > 10mm，请检查机械臂位姿坐标系 (flangeInBase) 或标定板方格尺寸后再使用！")
             
             np.savetxt(RESULT_FILE, H_cam2end, fmt='%.6f')
             print(f"结果已保存至: {RESULT_FILE}")
