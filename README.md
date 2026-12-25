@@ -12,7 +12,6 @@
 > - **[系统架构与工程契约 (ARCHITECTURE.md)](docs/ARCHITECTURE.md)** — 端到端数据流契约、五大坐标系数学推导、模块边界与核心技术选型
 > - **[架构决策与排障档案 (DECISIONS.md)](docs/DECISIONS.md)** — 从多源坐标误差、视锥背景穿透到三级物理二分探针的工程复盘（ADR）
 > - **[从零部署与真机操作手册 (PROJECT_OVERVIEW.md)](docs/PROJECT_OVERVIEW.md)** — 环境变量速查表、WSL2 硬件透传与真机首测标准流程
-> - **[实验室真机参数与待机位姿存档 (LAB_SETUP_NOTES.md)](docs/LAB_SETUP_NOTES.md)** — 当前工位 `+Y` 方向实测参数、标准待抓取位姿与下一步衔接清单
 
 ## **🌟 核心特性**
 
