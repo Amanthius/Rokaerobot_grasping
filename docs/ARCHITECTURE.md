@@ -75,10 +75,11 @@ $$T_{\text{base\_flange\_goal}} = T_{\text{base\_tcp}} \cdot T_{\text{flange\_tc
 | [roi_selector.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/graspnet/roi_selector.py) | 纯 NumPy 核心区测深 `z_obj`、视锥点云裁剪、2D+非对称深度锁筛选 | 不耦合硬件驱动、不强依赖 Open3D（支持离线纯 NumPy 单测） |
 | [graspnet.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/graspnet/graspnet.py) | GraspNet 推理与 `ModelFreeCollisionDetector` 碰撞复核（支持 `collision_cloud`） | 不负责相机内参投影与 2D 检测框筛选 |
 | [yolo_world.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/yolo_world/yolo_world.py) | 独立 Flask HTTP 微服务（`/detect`, `/health`）、载荷校验、并发锁与限流 | 不参与 3D 坐标计算或机械臂控制 |
-| [robot_arm_lib.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/drivers/robot_arm_lib.py) | ROKAE 控制器封装（4×4 矩阵直通、`Toolset` 归零、`move_l -> bool`）与 PGIA-140 夹爪控制 | 不做业务逻辑决策或接管全局 `SIGINT` 清理链 |
+| [robot_arm_lib.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/drivers/robot_arm_lib.py) | ROKAE 控制器封装（`'ec'` 错误码校验、`p.pos` SE(3) 校验 + `'ZYX'` 回退、`Toolset` 归零、`move_l -> bool`）与 PGIA-140 夹爪控制（`device_id` 自适应、`isError()` 校验、`0x0200~0x0202` 抓取状态判定） | 不做业务逻辑决策或接管全局 `SIGINT` 清理链 |
 | [camera_realsense.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/drivers/camera_realsense.py) | D435 RGB-D 对齐采集（输出 `bgr8` 与 `z16`）及内参读取 | 不包含任何上层 CV 实验或点云处理逻辑 |
 | [calibration.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/calibration.py) | 自动/手动眼在手标定、一致性 RMS 残差校验与 `'v'` 键 5cm 悬停验证 | 不在缺失标定板时静默生成假矩阵 |
 | [diagnostic_probes.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/tools/diagnostic_probes.py) | 三级物理二分探针：起飞前自检、WSL2 无头视觉快照、棋盘格 5cm 悬停验算 | 不反向引入业务状态循环依赖 |
+| [tools/](../tools/) 配套调试工具 | `generate_chessboard_a4.py`（A4 矢量棋盘格生成）、`test_realsense_yolo.py`（RealSense + YOLO-World 3D 联合校验）、`demo_fixed_pick_place.py`（单步/连续双模式真机抓取搬运 Demo） | 独立于主 AI 抓取闭环，不接入 LLM 调度 |
 
 ---
 
@@ -90,8 +91,8 @@ $$T_{\text{base\_flange\_goal}} = T_{\text{base\_tcp}} \cdot T_{\text{flange\_tc
    - **折中融合方案**：先用 `[-15cm, +20cm]` + 外扩 `30px` 裁剪局部高密点云保证抓姿质量，再将候选集传回**完整场景点云**做碰撞复核，最后用 `[-6cm, +12cm]` 非对称深度锁（前紧防飞点，后宽兼容大物体侧后方）精准锁定目标。
 2. **为什么将 YOLO-World 拆分为独立 Flask 微服务而非与主程序同进程？**
    - 隔离 `ultralytics` 与 `PointNet2/ROKAE SDK` 的依赖及显存生命周期；主程序调试重启时无需反复冷加载大模型权重；通过 `_model_lock` 线程锁防止并发请求下 `set_classes()` 词表竞态覆盖。
-3. **为什么采用「`4×4` 齐次矩阵直通 + 控制器 `Toolset` 归零」，而非依赖示教器工具坐标和 RPY 欧拉角往返转换？**
-   - 彻底消除控制器内置 `Toolset` 与 Python 侧 `TCP_Z_OFFSET` 叠加产生的双重偏置；直接读写 `p.pos` 4×4 矩阵规避了 SciPy 外旋 `'zyx'` 与 ROKAE 内旋 `'ZYX'` 顺规混淆及万向节锁奇异风险。
+3. **为什么采用「`p.pos` SE(3) 校验 + 内旋 `'ZYX'` `trans/rpy` 回退 + 控制器 `Toolset` 归零」，而非无条件信任 `p.pos` 或示教器工具坐标？**
+   - 彻底消除控制器内置 `Toolset` 与 Python 侧 `TCP_Z_OFFSET` 叠加产生的双重偏置；同时真机实测 `xCoreSDK_python` v0.6.0 中 `cartPosture().pos` 返回全 0（见 `ADR-005`），通过 `_is_valid_se3_matrix()` 校验并在无效时自动按内旋 **`'ZYX'`** 由 `trans + rpy` 重建 $SE(3)$ 矩阵，兼顾矩阵直通兼容与真机可靠性。
 
 ---
 

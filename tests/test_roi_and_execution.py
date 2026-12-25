@@ -6,7 +6,7 @@
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import numpy as np
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -115,7 +115,8 @@ class TestRoiAndExecution(unittest.TestCase):
 
     def test_execute_grasp_circuit_breaker_on_move_failure(self):
         """验证当 move_l 返回 False 时立即触发熔断，绝不盲目闭合夹爪或移动至放置点"""
-        sys_obj = RoboticVisionSystem()
+        with patch("robot_grasping.MOCK_MODE", True):
+            sys_obj = RoboticVisionSystem()
         sys_obj.mock = False
         sys_obj.bot = MagicMock()
         sys_obj.gripper = MagicMock()

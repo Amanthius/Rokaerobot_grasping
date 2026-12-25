@@ -39,7 +39,10 @@ def get_model():
             if _model is None:
                 if YOLOWorld is None:
                     raise RuntimeError("未安装 ultralytics，无法加载 YOLOWorld 模型")
-                weights_path = os.getenv("YOLO_WORLD_WEIGHTS", "yolov8l-worldv2.pt")
+                default_weights = os.path.join(
+                    os.path.dirname(os.path.abspath(__file__)), "yolov8l-worldv2.pt"
+                )
+                weights_path = os.getenv("YOLO_WORLD_WEIGHTS", default_weights)
                 _model = YOLOWorld(weights_path)
     return _model
 

@@ -1,6 +1,6 @@
 # ROKAE 机械臂 AI 视觉抓取系统 — 从零部署与真机操作手册
 
-> **文档导航**：本文档侧重环境搭建、环境变量速查与真机首测标准操作流程（SOP）。系统架构与数学契约请参见 [ARCHITECTURE.md](ARCHITECTURE.md)，核心设计取舍与排障复盘请参见 [DECISIONS.md](DECISIONS.md)。
+> **文档导航**：本文档侧重环境搭建、环境变量速查与真机首测标准操作流程（SOP）。系统架构与数学契约请参见 [ARCHITECTURE.md](ARCHITECTURE.md)，核心设计取舍与排障复盘请参见 [DECISIONS.md](DECISIONS.md)，当前实验室工位实测参数与标准待抓取位姿请参见 [LAB_SETUP_NOTES.md](LAB_SETUP_NOTES.md)。
 
 ---
 
@@ -32,16 +32,18 @@ Rokaerobot_grasping-main/
 ├── README.md                         # 项目简介、快速导航与使用入口
 ├── .gitignore                        # 忽略缓存、构建产物、logs/*.log、config/keys.txt 等敏感文件
 │
-├── config/                           # 运行时配置目录
+├── config/                           # 运行时配置与标定板目录
 │   ├── keys.txt.example              # DeepSeek API 密钥文件模板（推荐优先用环境变量）
-│   └── hand_eye_result.txt.example   # 4x4 手眼标定矩阵格式示例（真机需运行 calibration.py 生成）
+│   ├── hand_eye_result.txt.example   # 4x4 手眼标定矩阵格式示例（真机需运行 calibration.py 生成）
+│   ├── chessboard_A4_9x6_25mm.pdf    # A4 1:1 矢量标定棋盘格（10x7 格，单格 25mm，供打印）
+│   └── chessboard_A4_9x6_25mm.png    # 300 DPI 棋盘格位图备份
 │
 ├── drivers/                          # 硬件驱动层（纯净无实验代码）
 │   ├── robot_arm_lib.py              # RobotController (ROKAE SDK) 与 PGIA140 (Modbus-RTU 夹爪)
 │   └── camera_realsense.py           # RealsenseCamera 封装 (RGB-D 对齐采集与内参读取)
 │
 ├── yolo_world/                       # 开放词汇 2D 目标检测微服务
-│   ├── yolo_world.py                 # Flask HTTP 服务 (/detect, /health)，含校验、并发锁与限流
+│   ├── yolo_world.py                 # Flask HTTP 服务 (/detect, /health)，默认锚定本目录权重
 │   ├── demo.py                       # 检测服务客户端测试示例
 │   └── 1.jpg, 2.jpg                  # 测试样例图片
 │
@@ -53,8 +55,11 @@ Rokaerobot_grasping-main/
 │   ├── models/                       # GraspNet 网络结构、碰撞检测、损失与解码
 │   └── utils/                        # 点云/旋转工具及 dexnet 依赖库
 │
-├── tools/                            # 工程诊断与自检工具
-│   └── diagnostic_probes.py          # 三级物理二分探针（起飞前自检 / 视觉快照 / 指哪打哪）
+├── tools/                            # 工程诊断、标定板与真机联调工具
+│   ├── diagnostic_probes.py          # 三级物理二分探针（起飞前自检 / 视觉快照 / 指哪打哪）
+│   ├── generate_chessboard_a4.py     # 生成标准 A4 1:1 手眼标定棋盘格 PDF/PNG
+│   ├── test_realsense_yolo.py        # RealSense D435i + YOLO-World + 3D 深度联合校验脚本
+│   └── demo_fixed_pick_place.py      # 垂直下探-轻力抓取-状态判定-搬运-归位双模式 Demo
 │
 ├── libs/                             # C++/CUDA 算子源码（需在目标环境编译）
 │   ├── knn/                          # KNN CUDA/CPU 扩展 (setup.py)
@@ -69,7 +74,8 @@ Rokaerobot_grasping-main/
 │   ├── requirements.txt              # pip 依赖清单（含 PyTorch CUDA 源提示）
 │   └── environment.yml               # Conda 环境定义
 │
-├── tests/                            # 离线自动化单元测试（无需真机/GPU 即可运行）
+├── tests/                            # 离线自动化单元测试（强制 Mock，不触碰真机）
+│   ├── test_driver_safety.py         # 'ec' 错误码、p.pos 回退、device_id 与夹爪状态解析测试
 │   ├── test_kinematics.py            # 欧拉角顺规、Eye-in-Hand 闭环精度、标定一致性测试
 │   ├── test_planner_safety.py        # JSON 白名单规划、注入拦截、3D 围栏、人工确认门控测试
 │   ├── test_services.py              # YOLO-World 参数校验与 Flask 接口测试
@@ -80,10 +86,12 @@ Rokaerobot_grasping-main/
 │   ├── realsense_cv_experiments.py   # RealSense + OpenCV 视觉实验集（已从驱动层剥离）
 │   └── *_example.py                  # ROKAE xCoreSDK 各类运动/力控/状态读取示例
 │
-├── docs/                             # 系统架构、决策档案与操作手册
+├── docs/                             # 系统架构、决策档案、操作手册与实验室存档
 │   ├── ARCHITECTURE.md               # 系统架构全景、五大坐标系数学规范与模块契约
-│   ├── DECISIONS.md                  # 架构决策与真机排障复盘档案 (ADR-001 ~ ADR-004)
-│   └── PROJECT_OVERVIEW.md           # 本文档：从零部署与真机操作手册
+│   ├── DECISIONS.md                  # 架构决策与真机排障复盘档案 (ADR-001 ~ ADR-005)
+│   ├── PROJECT_OVERVIEW.md           # 本文档：从零部署与真机操作手册
+│   ├── LAB_SETUP_NOTES.md            # 实验室工位实测参数、标准待抓取位姿与衔接清单
+│   └── assets/demo_grasp.gif         # README 展示用真机抓取演示动图
 │
 └── logs/                             # 运行日志与最新视觉诊断快照 (latest_grasp_debug.jpg)
 ```
@@ -174,22 +182,34 @@ $$p_{\text{base}}^{(i)} = R_{g2b}^{(i)} \left(R_{c2g} \, t_{t2c}^{(i)} + t_{c2g}
 
 ### 第一步：准备 Python 3.10 环境与编译 CUDA 算子
 ```bash
-# 1. 创建并激活 Python 3.10 环境（推荐）
-conda create -n rokae python=3.10 -y
-conda activate rokae
+# 1. 创建并激活 Python 3.10 环境（推荐；勿混用含 ROS Noetic 的 Python 3.9 环境）
+conda create -n rokae310 python=3.10 -y
+conda activate rokae310
 
-# 2. 安装基础依赖（含 PyTorch CUDA 12.1 源）
+# 2. 固定 setuptools（确保 torch 2.1.0 编译 CUDA 算子时可用 pkg_resources）
+pip install "setuptools==75.8.0" "wheel==0.45.1"
+
+# 3. 安装基础依赖（含 PyTorch CUDA 12.1 源）
 pip install -r environments/requirements.txt --extra-index-url https://download.pytorch.org/whl/cu121
 
-# 3. 编译 GraspNet 必需的 C++/CUDA 算子
-cd libs/knn && python setup.py install
-cd ../pointnet2 && python setup.py install
+# 4. 安装 YOLO-World 文本编码器依赖（不升级 numpy/torch）
+pip install ftfy regex
+pip install --no-deps git+https://github.com/ultralytics/CLIP.git
+
+# 5. 编译 GraspNet 必需的 C++/CUDA 算子
+cd libs/knn && pip install --no-build-isolation --no-deps .
+cd ../pointnet2 && pip install --no-build-isolation --no-deps .
 cd ../..
 ```
 
 ### 第二步：WSL 硬件透传与串口权限
-- 在 Windows 管理员 PowerShell 中使用 `usbipd` 将 RealSense D435 与 USB-RS485 夹爪适配器绑定并附加到 WSL2。
-- 在 WSL Ubuntu 终端中赋予串口读写权限（若设备漂移为 `/dev/ttyUSB1`，请通过 `export GRIPPER_PORT=/dev/ttyUSB1` 指定）：
+- 在 Windows 管理员 PowerShell 中先放行 `usbipd` 所需的 TCP `3240` 端口（若使用代理软件请先关闭 **FlClash TUN 模式**），再用 `usbipd` 将 RealSense D435i 与 USB-RS485 夹爪适配器附加到 WSL2：
+```powershell
+New-NetFirewallRule -DisplayName "usbipd WSL" -Direction Inbound -Protocol TCP -LocalPort 3240 -Action Allow
+usbipd attach --wsl --busid <夹爪BUSID>
+usbipd attach --wsl --busid <相机BUSID>
+```
+- 在 WSL Ubuntu 终端中赋予串口读写权限（若当前用户已在 `dialout` 组则无需 `chmod`；若设备漂移为 `/dev/ttyUSB1`，请通过 `export GRIPPER_PORT=/dev/ttyUSB1` 指定）：
 ```bash
 sudo chmod 666 /dev/ttyUSB0
 ```
@@ -200,7 +220,7 @@ sudo chmod 666 /dev/ttyUSB0
 export DEEPSEEK_API_KEY="sk-your-deepseek-api-key-here"
 python -m unittest discover -s tests -p "test_*.py" -v
 ```
-> 预期输出：`Ran 18 tests ... OK`（即使未连真机，也能验证坐标闭环、ROI 非对称深度锁、安全规划器与诊断探针全部正常）。
+> 预期输出：`Ran 29 tests ... OK`（测试强制 Mock，即使真机已连接也不会触发上电或动作）。
 
 ### 第四步：眼在手标定与「指哪打哪」5cm 悬停验证（真机首测必做）
 1. 将 `9×6`（方格边长 `0.022m`，可按实际标定板修改 `calibration.py` 顶部 `BOARD_SIZE` 与 `SQUARE_SIZE`）棋盘格平放于工作台。

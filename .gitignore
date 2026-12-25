@@ -18,6 +18,9 @@ config/keys.txt
 logs/*.log
 logs/*.jpg
 logs/*.png
+_rokae_log_/
+yolo_world/*.pt
+*.mp4
 calibration_data/
 dataset/
 user_map.json

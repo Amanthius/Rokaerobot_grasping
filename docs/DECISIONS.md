@@ -69,3 +69,28 @@
    - **Level 1（起飞前自检）**：`python tools/diagnostic_probes.py` 上电前校验标定矩阵 $SO(3)$ 合法性、围栏自洽性与 YOLO 服务状态；
    - **Level 2（视觉黑匣子快照）**：WSL2 无头自动渲染 `logs/latest_grasp_debug.jpg`，红叉标出被深度锁淘汰的穿透点、绿十字标出命中点，3 秒定责视觉选点是否准确；
    - **Level 3（标定“指哪打哪”验算）**：在 [calibration.py](file:///c:/Users/10956/Desktop/Rokaerobot_grasping-main/calibration.py) 中按 `'v'` 键，彻底剔除 YOLO 与 GraspNet，用闭合夹爪低速悬停至棋盘格左上角第 1 内角点正上方 `5.0cm`，通过直尺实测瞬间区分“手眼标定偏置（水平偏）”与“`TCP_Z_OFFSET` 偏置（水平准但高度偏）”。
+
+---
+
+## ADR-005：真机首次联调暴露的驱动、服务与测试隔离契约修复
+
+### 1. 故障现象
+在 **ROKAE XMS5-R800-W4G3B4C (`xCoreSDK_python` v0.6.0)** + **RealSense D435i** + **大寰 PGIA-140 (`pymodbus 3.11.4`)** 真机首次全链路联调时，暴露出 4 类与离线 Mock 假设不符的问题：
+1. **SDK 错误码漏判**：真机返回错误字典为 `{'ec': <int>, 'message': <str>}`，而驱动层统一读取 `self.ec.get('code', 0)`，导致连接、上电或运动报错时无法触发熔断；且 `self.ec` 未在调用前清空，存在旧错误码残留风险。
+2. **`cartPosture().pos` 真机返回全 0**：调用 `robot.cartPosture(CoordinateType.flangeInBase, ec)` 时，仅 `p.trans` 与 `p.rpy` 有真实数据，`p.pos` 为 16 个 `0.0`，导致 `get_current_matrix()` 返回全零矩阵，直接波及手眼标定、5cm 悬停验证和主程序 `T_capture`。
+3. **`pymodbus 3.11+` 参数名变更与状态盲区**：`pymodbus 3.11.4` 已将从站参数 `slave=` 替换为 `device_id=`，且原 `PGIA140` 未校验返回对象的 `isError()`、也缺少抓取结果寄存器 `0x0200~0x0202` 的读取方法。
+4. **单元测试真机泄漏 & YOLO 权重随 CWD 重复下载**：
+   - `tests/test_planner_safety.py` 与 `tests/test_roi_and_execution.py` 未强制 `MOCK_MODE=True`，在真机连通时运行 `unittest` 会直接调用 `RoboticVisionSystem()` 触碰真实机械臂与夹爪（曾导致短暂上电与夹爪初始化/张开，未发送运动指令）；
+   - `yolo_world/yolo_world.py` 默认权重路径写为相对 CWD 的 `"yolov8l-worldv2.pt"`，在项目根目录启动服务时会忽略 `yolo_world/` 下已有权重并重新下载。
+
+### 2. 最终拍板方案与量化验证
+1. **驱动层错误码与矩阵防御**（[robot_arm_lib.py](../drivers/robot_arm_lib.py)）：
+   - 新增 `get_sdk_error_code(ec)` 优先读取 `'ec'`（兼容 `'code'`），每次 SDK 调用前执行 `self.ec.clear()`，并在 `connect()` 中通过 `_check_ec()` 逐一校验 `connectToRobot`、`setOperateMode`、`setPowerState`、`setMotionControlMode`。
+   - `get_current_matrix()` 新增 `_is_valid_se3_matrix()` 校验 `p.pos`，无效或全 0 时自动调用 `_pose_to_homogeneous_matrix(p.trans, p.rpy)` 按内旋 **`'ZYX'`** 组装标准 $SE(3)$ 矩阵（真机只读实测与 `rokae_pose_to_matrix(pose)` 偏差为 **`5.07e-16`**）。
+2. **夹爪协议兼容与闭环状态检测**（[robot_arm_lib.py](../drivers/robot_arm_lib.py)）：
+   - `PGIA140` 通过 `inspect.signature` 自动探测 `('device_id', 'slave', 'unit')`，重试降级链更新为 `device_id -> slave -> unit -> none`；`initialize()` / `set_motion()` 统一检查 `isError()`；
+   - 新增 `get_status()` 与 `wait_for_grasp_result()` 读取 `0x0200~0x0202`（区分 `0=运动中 / 1=未夹到物体 / 2=已夹住物体 / 3=物体掉落`），支撑轻力抓取塑料圆球后的夹持判定与上抬复核。
+3. **测试隔离与权重路径锚定**：
+   - 为 `test_planner_safety.py` 与 `test_roi_and_execution.py` 加上 `patch("robot_grasping.MOCK_MODE", True)`，并新增 [test_driver_safety.py](../tests/test_driver_safety.py)（9 项离线 Mock 测试）；全量单元测试扩充至 **29/29 通过**（零真机接触）。
+   - 将 [yolo_world/yolo_world.py](../yolo_world/yolo_world.py) 默认权重锚定为脚本所在目录的 `yolo_world/yolov8l-worldv2.pt`（仍支持 `YOLO_WORLD_WEIGHTS` 覆盖）。
+4. **配套工具与工位存档**：新增 A4 矢量棋盘格生成器、RealSense + YOLO-World 联合校验脚本、单步/连续双模式真机抓取 Demo，并将实测工位参数与标准待抓取位姿固化至 [LAB_SETUP_NOTES.md](LAB_SETUP_NOTES.md)。

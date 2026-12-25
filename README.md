@@ -5,12 +5,14 @@
 系统深度集成了 **LLM 任务规划**、**YOLO-World 开放词汇检测** 与 **GraspNet 6-DoF 姿态生成**。项目核心亮点在于实现了严谨的眼在手（Eye-in-Hand）坐标变换链条，能够将视觉生成的抓取位姿精准转化为机械臂的执行动作。
 
 
-<img src="https://github.com/user-attachments/assets/f7e0e598-5314-429f-ae69-e1ca6207a6fe" width="300" />
+### 🎬 真机抓取演示 (Real-Robot Demo)
+<img src="docs/assets/demo_grasp.gif" width="320" />
 
 > **📚 项目核心文档导航**
 > - **[系统架构与工程契约 (ARCHITECTURE.md)](docs/ARCHITECTURE.md)** — 端到端数据流契约、五大坐标系数学推导、模块边界与核心技术选型
 > - **[架构决策与排障档案 (DECISIONS.md)](docs/DECISIONS.md)** — 从多源坐标误差、视锥背景穿透到三级物理二分探针的工程复盘（ADR）
 > - **[从零部署与真机操作手册 (PROJECT_OVERVIEW.md)](docs/PROJECT_OVERVIEW.md)** — 环境变量速查表、WSL2 硬件透传与真机首测标准流程
+> - **[实验室真机参数与待机位姿存档 (LAB_SETUP_NOTES.md)](docs/LAB_SETUP_NOTES.md)** — 当前工位 `+Y` 方向实测参数、标准待抓取位姿与下一步衔接清单
 
 ## **🌟 核心特性**
 
@@ -22,7 +24,7 @@
 ## **📂 项目结构**
 
 ```text
-├── docs/                     # 项目全景指南、修改总结与审计报告
+├── docs/                     # 系统架构、排障档案 (ADR)、操作手册、实验室存档与演示动图
 ├── libs/
 │   ├── knn/                  # GraspNet 依赖的 KNN 算子
 │   └── pointnet2/            # GraspNet 依赖的 PointNet2 算子
@@ -41,7 +43,10 @@
 │   └── *_example.py          # ROKAE SDK 官方示例
 ├── graspnet/                 # 抓取位姿生成与 2D-3D ROI 非对称深度锁模块
 ├── tools/
-│   └── diagnostic_probes.py  # 三级物理二分诊断探针（自检 / 视觉快照 / 5cm 悬停验证）
+│   ├── diagnostic_probes.py  # 三级物理二分诊断探针（自检 / 视觉快照 / 5cm 悬停验证）
+│   ├── generate_chessboard_a4.py # A4 1:1 手眼标定棋盘格生成脚本
+│   ├── test_realsense_yolo.py    # RealSense D435i + YOLO-World 3D 联合校验脚本
+│   └── demo_fixed_pick_place.py  # 垂直下探-抓取-判定-搬运-归位双模式 Demo
 ├── config/
 │   ├── hand_eye_result.txt.example # 手眼标定 4x4 矩阵格式示例
 │   └── keys.txt.example      # LLM API 密钥配置模板

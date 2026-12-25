@@ -6,7 +6,7 @@ LLM 结构化规划器、提示词注入拦截、3D 安全围栏与人工确认�
 import os
 import sys
 import unittest
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 import numpy as np
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -84,7 +84,8 @@ class TestPlannerAndPhysicalSafety(unittest.TestCase):
         self.assertIn("法兰 Z", reason)
 
     def test_execute_plan_confirmation_gate(self):
-        sys_obj = RoboticVisionSystem()
+        with patch("robot_grasping.MOCK_MODE", True):
+            sys_obj = RoboticVisionSystem()
         sys_obj.select_best_grasp = MagicMock(return_value=object())
         sys_obj.execute_grasp = MagicMock()
 
